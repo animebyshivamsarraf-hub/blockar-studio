@@ -15,8 +15,8 @@ export interface PinchConfig {
 }
 
 export const DEFAULT_PINCH_CONFIG: PinchConfig = {
-  startRatio: 0.28,
-  releaseRatio: 0.42,
+  startRatio: 0.34,
+  releaseRatio: 0.46,
   confirmFrames: 2,
   releaseFrames: 3,
 };

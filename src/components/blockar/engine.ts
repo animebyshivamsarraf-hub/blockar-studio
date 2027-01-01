@@ -307,6 +307,7 @@ export function createEngine(o: EngineOpts) {
   };
 
   function place(t: [number, number, number]) {
+    t = [t[0], Math.max(0, t[1]), t[2]]; // floor clamp: never below ground
     const key = k(...t);
     if (cells.has(key)) return;
     change(key, { x: t[0], y: t[1], z: t[2], shape: o.getShape(), color: o.getColor() });

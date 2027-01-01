@@ -141,7 +141,8 @@ export function BlockAR() {
 
   useEffect(() => {
     if (stage !== "build" || !canvasRef.current) return;
-    const e = createEngine({
+    let e: ReturnType<typeof createEngine>;
+    try { e = createEngine({
       canvas: canvasRef.current,
       getMode: () => sel.current.mode,
       getShape: () => sel.current.shape,
@@ -158,7 +159,7 @@ export function BlockAR() {
       // when the host reports a second raw stall / no-frames; the host
       // then exits XR and reopens the DOM rear camera (anchor kept).
       onRawCameraFailed: () => { autoExitXRForHands(); },
-    });
+    }); } catch (err) { setToast("3D engine failed to start — WebGL unavailable on this device"); setHint(String((err as Error)?.message ?? err)); return; }
     engine.current = e;
     return () => { e.dispose(); engine.current = null; };
   }, [stage]);
@@ -926,11 +927,11 @@ export function BlockAR() {
   }
   function togglePov() { const n = !pov; setPov(n); if (riding) { engine.current?.setPOV(n); } }
 
-  const save = () => { localStorage.setItem(SAVE_KEY, JSON.stringify({ blocks: engine.current?.serialize() ?? [], track: co()?.serialize() })); setToast("World saved"); };
+  const save = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ blocks: engine.current?.serialize() ?? [], track: co()?.serialize() })); setToast("World saved"); } catch { setToast("Save failed — storage unavailable"); } };
   const load = () => {
-    const raw = localStorage.getItem(SAVE_KEY);
+    let raw: string | null = null; try { raw = localStorage.getItem(SAVE_KEY); } catch { return setToast("Storage unavailable"); }
     if (!raw) return setToast("No saved world yet");
-    const d = JSON.parse(raw);
+    let d: any; try { d = JSON.parse(raw); } catch { return setToast("Saved world is corrupted"); }
     engine.current?.load(Array.isArray(d) ? d : d.blocks ?? []);
     if (!Array.isArray(d) && d.track) { co()?.load(d.track); setLoop(!!d.track.loop); }
     syncTrack(); setToast("World loaded");
@@ -969,7 +970,7 @@ export function BlockAR() {
             ) : (
               <button onClick={allowCamera} className="mt-6 w-full rounded-2xl bg-primary py-3.5 font-semibold text-primary-foreground">Allow Camera</button>
             )}
-            <button onClick={() => { setStage("scanning"); setTimeout(() => setStage("build"), 1200); }} className="mt-2 w-full py-2 text-sm text-muted-foreground">Continue without camera</button>
+            <button onClick={() => setStage("build")} className="mt-2 w-full py-2 text-sm text-muted-foreground">Continue without camera</button>
           </div>
         )}
       </main>
@@ -978,7 +979,7 @@ export function BlockAR() {
 
   return (
     <main ref={overlayRef} className="fixed inset-0 overflow-hidden bg-background text-foreground select-none">
-      <video ref={videoRef} playsInline muted className={cn("absolute inset-0 h-full w-full object-cover", !camOk && "invisible")} />
+      <video ref={videoRef} playsInline muted style={{ zIndex: 0 }} className={cn("absolute inset-0 h-full w-full object-cover", !camOk && "invisible")} />
       {/* Build stamp: bottom-left corner, shows deployed commit + build time */}
       <div className="pointer-events-none absolute bottom-1 left-2 z-50 text-[10px] font-mono text-muted-foreground/60">
         {typeof __BUILD_STAMP__ !== "undefined" ? __BUILD_STAMP__ : ""}
