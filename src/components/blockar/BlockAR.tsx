@@ -141,6 +141,7 @@ export function BlockAR() {
   sel.current = { mode, shape, color };
 
   useEffect(() => {
+    document.getElementById("boot-fallback")?.remove();
     detectDeviceCapabilities().then((cap) => {
       setCapability(cap);
       // AR placement in this app is built on hit-test anchoring, and the

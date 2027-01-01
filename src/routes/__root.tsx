@@ -109,6 +109,20 @@ function RootShell({ children }: { children: ReactNode }) {
         <HeadContent />
       </head>
       <body>
+        {/* Bridge Task #2 P0: ssr:false route => body was script-only, so a
+            slow/failed JS chunk showed a blank dark screen. This static
+            fallback renders instantly and BlockAR removes it on mount. */}
+        <div id="boot-fallback" style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, background: "#0b1020", color: "#fff", fontFamily: "system-ui, sans-serif", textAlign: "center", padding: 24, zIndex: 9999 }}>
+          <div style={{ fontSize: 32, fontWeight: 800 }}>BlockAR Studio</div>
+          <div style={{ opacity: 0.8 }}>Voxel castle + coaster in your real room.</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "min(320px, 90vw)" }}>
+            <button type="button" style={{ padding: "12px 16px", borderRadius: 12, border: 0, fontWeight: 700 }}>▶ Start AR</button>
+            <button type="button" style={{ padding: "12px 16px", borderRadius: 12, border: 0, fontWeight: 700 }}>🎮 Play Simulator</button>
+            <button type="button" style={{ padding: "12px 16px", borderRadius: 12, border: 0, fontWeight: 700 }}>🎢 Ride</button>
+            <button type="button" style={{ padding: "12px 16px", borderRadius: 12, border: 0, fontWeight: 700 }}>🚗 Drive</button>
+            <div style={{ fontSize: 12, opacity: 0.7 }}>Depth: OFF · Loading… agar screen yahin ruke to refresh karo</div>
+          </div>
+        </div>
         {children}
         <Scripts />
       </body>

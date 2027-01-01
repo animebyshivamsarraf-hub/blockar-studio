@@ -13,5 +13,12 @@ export const Route = createFileRoute("/")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
+  pendingComponent: () => (
+    <div style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, background: "#0b1020", color: "#fff", fontFamily: "system-ui, sans-serif", textAlign: "center", padding: 24 }}>
+      <div style={{ fontSize: 32, fontWeight: 800 }}>BlockAR Studio</div>
+      <div style={{ opacity: 0.8 }}>▶ Start AR · 🎮 Play Simulator · 🎢 Ride · 🚗 Drive</div>
+      <div style={{ fontSize: 12, opacity: 0.7 }}>Depth: OFF · Loading…</div>
+    </div>
+  ),
   component: BlockAR,
 });

@@ -9,7 +9,7 @@ export interface CapabilityReport {
   planeDetectionSupported: boolean;
   /** Tri-state: confirmed rear camera, no camera, or unknown/unlabeled. */
   rearCameraAvailable: "yes" | "no" | "unknown";
-  nonArFallbackReason?: string;
+  nonArFallbackReason?: string | undefined;
   details: string[];
 }
 
@@ -37,7 +37,9 @@ export interface DeviceTelemetryLog {
     | "hand_start_error"
     | "hand_start_timeout"
     | "hand_pipeline_stats"
-    | "hand_framing_hint";
+    | "hand_framing_hint"
+    | "xr_handoff_auto_exit"
+    | "raw_camera_failed_handoff";
   meta?: Record<string, any> | undefined;
 }
 

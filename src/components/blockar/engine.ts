@@ -251,7 +251,7 @@ export function createEngine(o: EngineOpts) {
     if (m) { root.remove(m); meshes.delete(key); }
     if (!c) { cells.delete(key); return; }
     cells.set(key, c);
-    const mesh = new THREE.Mesh(geos[c.shape], mat(c.color));
+    const mesh = new THREE.Mesh(geos[c.shape], (mat(c.color) as THREE.MeshStandardMaterial).clone());
     mesh.position.set(c.x * VOXEL, c.y * VOXEL + VOXEL / 2, c.z * VOXEL);
     mesh.userData.key = key;
     root.add(mesh);
@@ -450,6 +450,15 @@ export function createEngine(o: EngineOpts) {
   let xrAnchor: any = null; // XRAnchor (Bridge Task #1)
   let lastHitResult: any = null;
   let depthOn = false; let depthMeters: number | null = null; let depthNotified = "";
+  let lastDepthInfo: any = null; let lastOcclusionAt = 0;
+  // Bridge Task #2: real-world depth (meters) at normalized view coords, or null.
+  function sampleWorldDepth(u: number, v: number): number | null {
+    try {
+      if (!lastDepthInfo?.getDepthInMeters) return null;
+      const d = lastDepthInfo.getDepthInMeters(Math.min(1, Math.max(0, u)), Math.min(1, Math.max(0, v)));
+      return d != null && isFinite(d) && d > 0 ? d : null;
+    } catch { return null; }
+  }
   let layerOffset = 0;
   type SpatialHit = {
     worldPosition: THREE.Vector3;
@@ -972,9 +981,28 @@ export function createEngine(o: EngineOpts) {
         const pose2 = refSpace ? frame.getViewerPose(refSpace) : null;
         const view = pose2?.views?.[0];
         const di = view && (frame as any).getDepthInformation ? (frame as any).getDepthInformation(view) : null;
-        if (di?.getDepthInMeters) { depthMeters = di.getDepthInMeters(0.5, 0.5); depthOn = depthMeters != null && isFinite(depthMeters); }
-        else { depthOn = false; depthMeters = null; }
-      } catch { depthOn = false; depthMeters = null; }
+        lastDepthInfo = di ?? null;
+        depthMeters = sampleWorldDepth(0.5, 0.5);
+        depthOn = depthMeters != null;
+      } catch { depthOn = false; depthMeters = null; lastDepthInfo = null; }
+      // Depth occlusion (throttled): fade virtual meshes hidden behind a
+      // real surface. realDepth + 0.06m margin < camera distance => occluded.
+      if (depthOn && now - lastOcclusionAt > 150) {
+        lastOcclusionAt = now;
+        try {
+          const camPos = new THREE.Vector3(); camera.getWorldPosition(camPos);
+          for (const mesh of meshes.values()) {
+            const wp = new THREE.Vector3(); mesh.getWorldPosition(wp);
+            const camDist = camPos.distanceTo(wp);
+            const ndc = wp.clone().project(camera);
+            const real = (ndc.z < 1 && Math.abs(ndc.x) <= 1 && Math.abs(ndc.y) <= 1)
+              ? sampleWorldDepth((ndc.x + 1) / 2, (1 - ndc.y) / 2) : null;
+            const m = mesh.material as THREE.MeshStandardMaterial;
+            const occluded = real != null && real + 0.06 < camDist;
+            m.transparent = occluded; m.opacity = occluded ? 0.25 : 1; m.needsUpdate = false;
+          }
+        } catch { /* depth occlusion never crashes the frame */ }
+      }
       // Basic depth-occlusion shading: reticle fades when a real surface is very close.
       try { const m = (reticle as any).material; if (m) { m.transparent = true; m.opacity = depthOn && depthMeters != null && depthMeters < 0.4 ? 0.35 : 0.95; } } catch {}
       const key = `${depthOn}:${depthMeters == null ? "" : depthMeters.toFixed(2)}`;
@@ -991,6 +1019,15 @@ export function createEngine(o: EngineOpts) {
         if (pose) {
           tmpM.fromArray(pose.transform.matrix);
           reticle.position.setFromMatrixPosition(tmpM);
+          // Placement bound: never place beyond the real surface depth sees.
+          try {
+            const rd = sampleWorldDepth(0.5, 0.5);
+            if (rd != null) {
+              const camPos = new THREE.Vector3(); camera.getWorldPosition(camPos);
+              const dist = camPos.distanceTo(reticle.position);
+              if (dist > rd + 0.06) reticle.position.copy(camPos).add(reticle.position.clone().sub(camPos).multiplyScalar(rd / dist));
+            }
+          } catch {}
           reticle.quaternion.setFromRotationMatrix(tmpM);
           reticle.visible = true;
         }
@@ -1063,7 +1100,7 @@ export function createEngine(o: EngineOpts) {
     // XRCameraReader): raw camera is honestly "no", so the host takes the
     // designed rear-camera MediaPipe fallback instead of crashing on a
     // missing method (startupGuards probe + BlockAR dispatchCamera).
-    rawCameraState: () => "no",
+    rawCameraState: (): "pending" | "yes" | "no" => "no",
     // P0 fix: no raw pipeline exists to tear down, but a raw failure is
     // no longer swallowed. Delegate to the host's XR-exit handoff so a
     // second raw stall / no-frames actually leaves AR and reopens the DOM
@@ -1079,6 +1116,7 @@ export function createEngine(o: EngineOpts) {
     },
     isAnchored: () => anchored,
     depthStatus: () => ({ on: depthOn, meters: depthMeters }),
+    sampleWorldDepth,
     hasXRAnchor: () => !!xrAnchor,
     spatialHit: () => surfaceHit,
     // Last measured hand-to-floor distance in meters (construction space).
