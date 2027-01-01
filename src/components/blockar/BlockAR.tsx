@@ -87,6 +87,7 @@ export function BlockAR() {
   const [car, setCar] = useState({ x: 0, z: 6, angle: 0, speed: 0, damage: 0 });
   const carRef = useRef({ x: 0, z: 6, angle: 0, speed: 0, damage: 0, gas: false, brake: false, steer: 0 });
   const [carCam, setCarCam] = useState<"Chase" | "Cockpit">("Chase");
+  const [depth, setDepth] = useState<{on:boolean;meters:number|null}>({on:false,meters:null});
   const joyRef = useRef<{ x: number; y: number } | null>(null);
   const [camOwner, setCamOwner] = useState<CameraState>(initialCameraState);
   const camState = useRef<CameraState>(initialCameraState);
@@ -172,6 +173,7 @@ export function BlockAR() {
       // when the host reports a second raw stall / no-frames; the host
       // then exits XR and reopens the DOM rear camera (anchor kept).
       onRawCameraFailed: () => { autoExitXRForHands(); },
+      onDepthStatus: (on, meters) => setDepth((d)=> d.on===on && d.meters===meters ? d : {on, meters}),
     }); } catch (err) { setToast("3D engine failed to start — WebGL unavailable on this device"); setHint(String((err as Error)?.message ?? err)); return; }
     engine.current = e;
     return () => { e.dispose(); engine.current = null; };
@@ -955,23 +957,25 @@ export function BlockAR() {
   function ride() {
     const c = co(); if (!c) return;
     if (riding) { c.stop(); engine.current?.setPOV(false); setRiding(false); return; }
-    if (!c.start()) return setToast("Lay at least 2 track points first");
+    if (!c.start()) return setToast("🎢 Pehle Track tool se track banao — phir Ride dabao");
     engine.current?.setPOV(pov); setRiding(true); setGuide(false);
   }
   function togglePov() { const n = !pov; setPov(n); if (riding) { engine.current?.setPOV(n); } }
 
   const slotKey = (n:number) => `${SAVE_KEY}:slot${n}`;
   const save = () => setSaveOpen(true);
-  const saveToSlot = (n:number) => { try { localStorage.setItem(slotKey(n), JSON.stringify({ blocks: engine.current?.serialize() ?? [], track: co()?.serialize(), at: Date.now() })); localStorage.setItem(SAVE_KEY, localStorage.getItem(slotKey(n))!); setSavedMsg(true); setToast("✅ Game Saved!"); } catch { setToast("Save failed — storage unavailable"); } };
-  const loadSlot = (n:number) => { let raw:string|null=null; try{ raw=localStorage.getItem(slotKey(n)); }catch{ return setToast("Storage unavailable"); } if(!raw) return setToast(`Slot ${n} empty`); let d:any; try{ d=JSON.parse(raw); }catch{ return setToast("Saved world is corrupted"); } engine.current?.load(d.blocks??[]); if(d.track){ co()?.load(d.track); setLoop(!!d.track.loop); } syncTrack(); setSaveOpen(false); setToast(`Slot ${n} loaded`); };
+  // Anchor-relative spatial DB: ConstructionRoot-relative meters (x,y,z,yaw), 1:1 on re-anchor.
+  const worldSnapshot = () => { const V=0.1; const tr=co()?.serialize(); return { v:2, space:"construction-root-meters", blocks:(engine.current?.serialize()??[]).map((b:any)=>({x:b.x*V,y:Math.max(0,b.y*V),z:b.z*V,yaw:0,shape:b.shape,color:b.color})), track: tr?{loop:tr.loop, pts:(tr.pts??[]).map((q:any)=>({x:q.x,y:Math.max(0,q.y),z:q.z,yaw:0})), segments:(tr.segments??[]).map((seg:any)=>seg.map((q:any)=>({x:q.x,y:Math.max(0,q.y),z:q.z,yaw:0})))}:undefined, car:{x:carRef.current.x*V,y:0,z:carRef.current.z*V,yaw:carRef.current.angle}, at:Date.now() }; };
+  const applySnapshot = (d:any) => { const V=0.1; const blocks=(d.blocks??[]).map((b:any)=> d.v===2?{x:Math.round(b.x/V),y:Math.max(0,Math.round(b.y/V)),z:Math.round(b.z/V),shape:b.shape,color:b.color}:b); engine.current?.load(blocks); if(d.track){ co()?.load(d.track); setLoop(!!d.track.loop); } if(d.v===2 && d.car){ carRef.current={...carRef.current,x:d.car.x/V,z:d.car.z/V,angle:d.car.yaw??0,speed:0}; setCar({x:d.car.x/V,z:d.car.z/V,angle:d.car.yaw??0,speed:0,damage:carRef.current.damage}); } syncTrack(); };
+  const saveToSlot = (n:number) => { try { const snap=JSON.stringify(worldSnapshot()); localStorage.setItem(slotKey(n), snap); localStorage.setItem(SAVE_KEY, snap); setSavedMsg(true); setToast("✅ Game Saved!"); } catch { setToast("Save failed — storage unavailable"); } };
+  const loadSlot = (n:number) => { let raw:string|null=null; try{ raw=localStorage.getItem(slotKey(n)); }catch{ return setToast("Storage unavailable"); } if(!raw) return setToast(`Slot ${n} empty`); let d:any; try{ d=JSON.parse(raw); }catch{ return setToast("Saved world is corrupted"); } applySnapshot(d); setSaveOpen(false); setToast(`Slot ${n} loaded`); };
   const deleteSlot = (n:number) => { try{ localStorage.removeItem(slotKey(n)); setToast(`Slot ${n} deleted`); }catch{ setToast("Storage unavailable"); } };
   const load = () => {
     let raw: string | null = null; try { raw = localStorage.getItem(SAVE_KEY); } catch { return setToast("Storage unavailable"); }
     if (!raw) return setToast("No saved world yet");
     let d: any; try { d = JSON.parse(raw); } catch { return setToast("Saved world is corrupted"); }
-    engine.current?.load(Array.isArray(d) ? d : d.blocks ?? []);
-    if (!Array.isArray(d) && d.track) { co()?.load(d.track); setLoop(!!d.track.loop); }
-    syncTrack(); setToast("World loaded");
+    if (Array.isArray(d)) engine.current?.load(d); else applySnapshot(d);
+    setToast("World loaded");
   };
 
   useEffect(() => {
@@ -1160,6 +1164,8 @@ export function BlockAR() {
                 <button onClick={enterXR} className="pointer-events-auto rounded-xl bg-success px-3 py-2 text-xs font-semibold text-background">▶ Start AR</button>
               )}
               {(xrLive || camOwner.xr) && <button onClick={() => { engine.current?.reAnchor(); setToast("📍 Tap the floor to re-anchor"); }} className="pointer-events-auto rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-white">📍 Re-Anchor</button>}
+              <button onClick={ride} className="pointer-events-auto rounded-xl bg-success px-3 py-2 text-xs font-semibold text-background">{riding ? "Exit Ride" : "🎢 Ride"}</button>
+              <div className="hud px-3 py-1.5 text-[11px]">Depth: {depth.on ? `ON${depth.meters!=null?` ${depth.meters.toFixed(2)}m`:""}` : "OFF"}</div>
               <button onClick={() => { setDrive(!drive); if(!drive){ carRef.current={x:0,z:6,angle:0,speed:0,damage:0,gas:false,brake:false,steer:0}; setCar({x:0,z:6,angle:0,speed:0,damage:0}); } }} className="pointer-events-auto rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white">🚗 Drive</button>
               <div className="hud pointer-events-auto flex flex-col p-1">
                 {[
@@ -1224,7 +1230,7 @@ export function BlockAR() {
               ))}
             </div>
           )}
-          {(trackN >= 2 || riding) && (
+          {(riding) && (
             <div className="pointer-events-auto mx-auto mb-2 flex items-center gap-2">
               <button onClick={ride} className={cn("flex items-center gap-2 rounded-full px-5 py-2.5 font-display text-sm font-semibold shadow-lg", riding ? "bg-destructive text-destructive-foreground" : "bg-success text-background")}>
                 {riding ? <><Square className="h-4 w-4" />Exit Ride</> : <><Play className="h-4 w-4" />🎢 Ride Mode ▶</>}

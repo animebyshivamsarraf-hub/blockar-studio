@@ -54,6 +54,7 @@ export interface EngineOpts {
    * fake frame producer.
    */
   onRawCameraFailed?: () => void;
+  onDepthStatus?: (on: boolean, meters: number | null) => void;
 }
 
 export function createEngine(o: EngineOpts) {
@@ -446,6 +447,9 @@ export function createEngine(o: EngineOpts) {
   // ---- WebXR ----
   let hitSource: XRHitTestSource | null = null;
   let anchored = false;
+  let xrAnchor: any = null; // XRAnchor (Bridge Task #1)
+  let lastHitResult: any = null;
+  let depthOn = false; let depthMeters: number | null = null; let depthNotified = "";
   let layerOffset = 0;
   type SpatialHit = {
     worldPosition: THREE.Vector3;
@@ -805,7 +809,8 @@ export function createEngine(o: EngineOpts) {
     }
     const session = await xr.requestSession("immersive-ar", {
       requiredFeatures: ["hit-test"],
-      optionalFeatures: ["dom-overlay", "anchors", "hand-tracking", "local-floor"],
+      optionalFeatures: ["dom-overlay", "anchors", "hand-tracking", "local-floor", "depth-sensing", "plane-detection"],
+      depthSensing: { usagePreference: ["cpu-optimized", "gpu-optimized"], dataFormatPreference: ["luminance-alpha", "float32"] },
       domOverlay: { root: overlay },
     } as XRSessionInit);
     xrSession = session;
@@ -866,6 +871,11 @@ export function createEngine(o: EngineOpts) {
         root.updateMatrixWorld(true);
         reticle.visible = false;
         anchored = true; grid.visible = false;
+        // Bridge Task #1: real XRAnchor when supported; fixed matrix fallback otherwise.
+        const hitRes = lastHitResult;
+        if (hitRes?.createAnchor) {
+          hitRes.createAnchor().then((a: any) => { xrAnchor = a; o.onHint("XRAnchor LOCKED — build stays in your room"); }).catch(() => { xrAnchor = null; });
+        }
         o.onHint(`ANCHOR LOCKED ON ${surfaceHit.surfaceType.toUpperCase()} — build stays in your room`);
       }
       // center-screen ray: face adjacency first
@@ -882,6 +892,8 @@ export function createEngine(o: EngineOpts) {
       xrCameraSink = null;
       try { o.onXRStateChange?.({ active: false, rawCamera: false }); } catch { /* host errors never break XR teardown */ }
       try { hitSource?.cancel(); } catch { /* session already ended */ }
+      try { xrAnchor?.delete?.(); } catch {}
+      xrAnchor = null; lastHitResult = null; depthOn = false; depthMeters = null; try { o.onDepthStatus?.(false, null); } catch {}
       hitSource = null; xrSession = null; xrReferenceSpace = null;
       xrHandSeen = false; xrHandFrozen = false; xrLastLocal = null; handWasPinching = false;
       if (pinchMarker) pinchMarker.visible = false;
@@ -949,8 +961,30 @@ export function createEngine(o: EngineOpts) {
       reticle.visible = false; selBox.visible = false;
       renderer.render(scene, camera); return;
     }
+    if (frame && xrSession) {
+      // XRAnchor: ConstructionRoot follows anchor pose every frame (room-locked).
+      const refSpace = renderer.xr.getReferenceSpace();
+      if (xrAnchor && refSpace) {
+        try { const pose = frame.getPose(xrAnchor.anchorSpace, refSpace); if (pose) { tmpM.fromArray(pose.transform.matrix); root.position.setFromMatrixPosition(tmpM); const q = new THREE.Quaternion().setFromRotationMatrix(tmpM); const e = new THREE.Euler().setFromQuaternion(q, "YXZ"); root.quaternion.setFromEuler(new THREE.Euler(0, e.y, 0, "YXZ")); root.updateMatrixWorld(true); } } catch {}
+      }
+      // Depth sensing: real meters at screen centre; clean OFF fallback.
+      try {
+        const pose2 = refSpace ? frame.getViewerPose(refSpace) : null;
+        const view = pose2?.views?.[0];
+        const di = view && (frame as any).getDepthInformation ? (frame as any).getDepthInformation(view) : null;
+        if (di?.getDepthInMeters) { depthMeters = di.getDepthInMeters(0.5, 0.5); depthOn = depthMeters != null && isFinite(depthMeters); }
+        else { depthOn = false; depthMeters = null; }
+      } catch { depthOn = false; depthMeters = null; }
+      // Basic depth-occlusion shading: reticle fades when a real surface is very close.
+      try { const m = (reticle as any).material; if (m) { m.transparent = true; m.opacity = depthOn && depthMeters != null && depthMeters < 0.4 ? 0.35 : 0.95; } } catch {}
+      const key = `${depthOn}:${depthMeters == null ? "" : depthMeters.toFixed(2)}`;
+      if (key !== depthNotified) { depthNotified = key; try { o.onDepthStatus?.(depthOn, depthMeters); } catch {} }
+      // Plane detection count (status only, never crash)
+      try { void (frame as any).detectedPlanes?.size; } catch {}
+    }
     if (frame && hitSource && !anchored) {
       const res = frame.getHitTestResults(hitSource);
+      lastHitResult = res[0] ?? null;
       const ref = renderer.xr.getReferenceSpace();
       if (res.length && ref) {
         const pose = res[0].getPose(ref);
@@ -1022,7 +1056,7 @@ export function createEngine(o: EngineOpts) {
     moveOrbit(dx: number, dy: number) { orbit.yaw += dx * 0.05; orbit.pitch = Math.min(1.4, Math.max(0.15, orbit.pitch + dy * 0.03)); if (!renderer.xr.isPresenting) placeCam(); },
     setLayerOffset(n: number) { layerOffset = Math.max(0, n); },
     getLayerOffset: () => layerOffset,
-    reAnchor() { anchored = false; o.onHint?.("Point your camera at the floor and tap to re-anchor"); },
+    reAnchor() { try { xrAnchor?.delete?.(); } catch {} xrAnchor = null; anchored = false; o.onHint?.("Point your camera at the floor and tap to re-anchor"); },
     isAnchoredNow: () => anchored,
     isXR: () => !!xrSession,
     // This engine build has no WebXR Raw Camera Access reader (no
@@ -1044,6 +1078,8 @@ export function createEngine(o: EngineOpts) {
       try { await xrSession?.end(); } catch { /* already ended */ }
     },
     isAnchored: () => anchored,
+    depthStatus: () => ({ on: depthOn, meters: depthMeters }),
+    hasXRAnchor: () => !!xrAnchor,
     spatialHit: () => surfaceHit,
     // Last measured hand-to-floor distance in meters (construction space).
     spatialDistance: () => spatialDistance,
