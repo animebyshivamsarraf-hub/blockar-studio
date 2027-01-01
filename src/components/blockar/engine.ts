@@ -25,8 +25,8 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { isStaleSessionEnd } from "./hand/startupGuards";
 
 export const VOXEL = 0.1; // 10 cm
-export type Shape = "cube" | "sphere" | "cylinder" | "pyramid";
-export type Mode = "build" | "move" | "delete" | "paint" | "group" | "track";
+export type Shape = "cube" | "sphere" | "cylinder" | "pyramid" | "slab";
+export type Mode = "build" | "move" | "grab" | "delete" | "paint" | "group" | "track";
 export interface Cell { x: number; y: number; z: number; shape: Shape; color: string }
 interface Change { key: string; prev: Cell | null; next: Cell | null }
 
@@ -227,6 +227,7 @@ export function createEngine(o: EngineOpts) {
     sphere: new THREE.SphereGeometry(VOXEL * 0.48, 20, 14),
     cylinder: new THREE.CylinderGeometry(VOXEL * 0.45, VOXEL * 0.45, VOXEL * 0.96, 20),
     pyramid: new THREE.ConeGeometry(VOXEL * 0.6, VOXEL * 0.96, 4).rotateY(Math.PI / 4),
+    slab: new THREE.BoxGeometry(VOXEL * 0.96, VOXEL * 0.32, VOXEL * 0.96),
   };
   const mats = new Map<string, THREE.Material>();
   const mat = (c: string) => {
@@ -307,7 +308,7 @@ export function createEngine(o: EngineOpts) {
   };
 
   function place(t: [number, number, number]) {
-    t = [t[0], Math.max(0, t[1]), t[2]]; // floor clamp: never below ground
+    t = [t[0], Math.max(0, t[1] + layerOffset), t[2]]; // floor clamp Y>=0 + Layer Y offset
     const key = k(...t);
     if (cells.has(key)) return;
     change(key, { x: t[0], y: t[1], z: t[2], shape: o.getShape(), color: o.getColor() });
@@ -445,6 +446,7 @@ export function createEngine(o: EngineOpts) {
   // ---- WebXR ----
   let hitSource: XRHitTestSource | null = null;
   let anchored = false;
+  let layerOffset = 0;
   type SpatialHit = {
     worldPosition: THREE.Vector3;
     surfaceNormal: THREE.Vector3;
@@ -1017,6 +1019,11 @@ export function createEngine(o: EngineOpts) {
       apply(adds, "next"); commit([...chs, ...adds]);
     },
     view: () => orbit,
+    moveOrbit(dx: number, dy: number) { orbit.yaw += dx * 0.05; orbit.pitch = Math.min(1.4, Math.max(0.15, orbit.pitch + dy * 0.03)); if (!renderer.xr.isPresenting) placeCam(); },
+    setLayerOffset(n: number) { layerOffset = Math.max(0, n); },
+    getLayerOffset: () => layerOffset,
+    reAnchor() { anchored = false; o.onHint?.("Point your camera at the floor and tap to re-anchor"); },
+    isAnchoredNow: () => anchored,
     isXR: () => !!xrSession,
     // This engine build has no WebXR Raw Camera Access reader (no
     // XRCameraReader): raw camera is honestly "no", so the host takes the

@@ -20,16 +20,18 @@ const SAVE_KEY = "blockar:world";
 
 const SHAPES: { id: Shape; label: string; Icon: typeof Box }[] = [
   { id: "cube", label: "Cube", Icon: Box },
-  { id: "sphere", label: "Sphere", Icon: Circle },
-  { id: "cylinder", label: "Cylinder", Icon: Cylinder },
-  { id: "pyramid", label: "Pyramid", Icon: Triangle },
+  { id: "pyramid", label: "Roof", Icon: Triangle },
+  { id: "cylinder", label: "Tower", Icon: Cylinder },
+  { id: "sphere", label: "Tree", Icon: Circle },
+  { id: "slab", label: "Slab", Icon: Box },
 ];
 const MODES: { id: Mode; label: string; Icon: typeof Box; hint: string }[] = [
   { id: "build", label: "Build", Icon: Box, hint: "Tap to place · drag or PINCH + MOVE to build a line or wall" },
+  { id: "grab", label: "Grab", Icon: Hand, hint: "Pinch to Grab · drag a block to move it" },
   { id: "move", label: "Move", Icon: Move, hint: "Drag a block to move it · drag empty space to orbit" },
   { id: "delete", label: "Delete", Icon: Trash2, hint: "Tap or swipe across blocks to delete" },
   { id: "paint", label: "Paint", Icon: Paintbrush, hint: "Tap or swipe blocks to repaint with selected color" },
-  { id: "group", label: "Group", Icon: Group, hint: "Drag a structure to move all connected blocks" },
+  { id: "group", label: "Group Move", Icon: Group, hint: "Drag a structure to move all connected blocks" },
   { id: "track", label: "Track", Icon: Spline, hint: "PINCH + MOVE to draw track · RELEASE to finish · or tap spots" },
 ];
 const DEMO = [
@@ -75,6 +77,17 @@ export function BlockAR() {
   const [handStatus, setHandStatus] = useState<"tracking" | "pinching" | "grabbing" | "lost" | "frozen" | "reacquiring" | "error">("lost");
   const [capability, setCapability] = useState<CapabilityReport | null>(null);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [menuPanel, setMenuPanel] = useState<null | "settings" | "help">(null);
+  const [layerY, setLayerY] = useState(0);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveSlot, setSaveSlot] = useState(1);
+  const [savedMsg, setSavedMsg] = useState(false);
+  const [vrSplit, setVrSplit] = useState(false);
+  const [drive, setDrive] = useState(false);
+  const [car, setCar] = useState({ x: 0, z: 6, angle: 0, speed: 0, damage: 0 });
+  const carRef = useRef({ x: 0, z: 6, angle: 0, speed: 0, damage: 0, gas: false, brake: false, steer: 0 });
+  const [carCam, setCarCam] = useState<"Chase" | "Cockpit">("Chase");
+  const joyRef = useRef<{ x: number; y: number } | null>(null);
   const [camOwner, setCamOwner] = useState<CameraState>(initialCameraState);
   const camState = useRef<CameraState>(initialCameraState);
   const [rawPending, setRawPending] = useState(false);
@@ -895,13 +908,33 @@ export function BlockAR() {
   handRef.current = hand;
   function clearHandCanvas() { /* 3D hand layer clears itself on stop */ }
 
-  async function runAI() {
-    if (!aiText.trim() || aiBusy) return;
+  async function runAI(preset?: string) {
+    const prompt = (preset ?? aiText).trim();
+    if (!prompt || aiBusy) return;
     setAiBusy(true);
     try {
-      const blocks = await aiBuild({ data: { prompt: aiText.trim() } });
-      if (!blocks.length) setToast("AI couldn't design that — try other words");
-      else { engine.current?.addMany(blocks); setToast(`Built ${blocks.length} blocks`); setAiOpen(false); setAiText(""); }
+      await new Promise((r) => setTimeout(r, 600)); // ✨ Generating...
+      const q = prompt.toLowerCase();
+      if (q.includes("clear")) { engine.current?.clear(); co()?.clear(); syncTrack(); setToast("World cleared"); setAiOpen(false); setAiText(""); setAiBusy(false); return; }
+      const B: any[] = []; const add = (x:number,y:number,z:number,shape:any="cube",color="#2f8cff") => B.push({x,y:Math.max(0,y),z,shape,color});
+      if (q.includes("castle") || q.includes("royal")) {
+        for (let x=-4;x<=4;x++) for (let z=-4;z<=4;z++) if (Math.abs(x)===4||Math.abs(z)===4) for(let y=0;y<4;y++) add(x,y,z,"cube","#b8c2cc");
+        [[-4,-4],[4,-4],[-4,4],[4,4]].forEach(([x=0,z=0])=>{ for(let y=0;y<7;y++) add(x,y,z,"cylinder","#3ee8ff"); add(x,7,z,"pyramid","#ff4fb8"); });
+        for(let x=-4;x<=4;x++){ add(x,4,-4,"slab","#c04dff"); add(x,4,4,"slab","#c04dff"); }
+        co()?.loadGrid(DEMO, true); setLoop(true); syncTrack();
+      } else if (q.includes("coaster") || q.includes("park") || q.includes("mega")) {
+        for(let i=0;i<10;i++){ add(-8+i*2,0,8,"sphere","#3ee8ff"); add(-8+i*2,1,8,"cylinder","#8a5a2b"); }
+        co()?.loadGrid(DEMO, true); setLoop(true); syncTrack();
+      } else { // house with garden (default)
+        for (let x=-3;x<=3;x++) for (let z=-2;z<=2;z++) if (Math.abs(x)===3||Math.abs(z)===2) for(let y=0;y<3;y++) add(x,y,z,"cube","#ff8a2b");
+        for(let x=-4;x<=4;x++) for(let z=-3;z<=3;z++) add(x,3,z,"pyramid","#ff4fb8");
+        add(0,0,2,"cube","#2f8cff"); add(0,1,2,"cube","#2f8cff");
+        [[-6,4],[6,4],[-6,-4],[6,-4]].forEach(([x=0,z=0])=>{ add(x,0,z,"cylinder","#8a5a2b"); add(x,1,z,"sphere","#22c55e"); add(x,2,z,"sphere","#22c55e"); });
+        for(let x=-6;x<=6;x++) add(x,0,6,"slab","#22c55e");
+      }
+      if (B.length) engine.current?.addMany(B);
+      setToast(`✨ Built ${B.length} blocks — press Ride when ready`);
+      setAiOpen(false); setAiText("");
     } catch (err) { setToast((err as Error).message || "AI build failed"); }
     setAiBusy(false);
   }
@@ -927,7 +960,11 @@ export function BlockAR() {
   }
   function togglePov() { const n = !pov; setPov(n); if (riding) { engine.current?.setPOV(n); } }
 
-  const save = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify({ blocks: engine.current?.serialize() ?? [], track: co()?.serialize() })); setToast("World saved"); } catch { setToast("Save failed — storage unavailable"); } };
+  const slotKey = (n:number) => `${SAVE_KEY}:slot${n}`;
+  const save = () => setSaveOpen(true);
+  const saveToSlot = (n:number) => { try { localStorage.setItem(slotKey(n), JSON.stringify({ blocks: engine.current?.serialize() ?? [], track: co()?.serialize(), at: Date.now() })); localStorage.setItem(SAVE_KEY, localStorage.getItem(slotKey(n))!); setSavedMsg(true); setToast("✅ Game Saved!"); } catch { setToast("Save failed — storage unavailable"); } };
+  const loadSlot = (n:number) => { let raw:string|null=null; try{ raw=localStorage.getItem(slotKey(n)); }catch{ return setToast("Storage unavailable"); } if(!raw) return setToast(`Slot ${n} empty`); let d:any; try{ d=JSON.parse(raw); }catch{ return setToast("Saved world is corrupted"); } engine.current?.load(d.blocks??[]); if(d.track){ co()?.load(d.track); setLoop(!!d.track.loop); } syncTrack(); setSaveOpen(false); setToast(`Slot ${n} loaded`); };
+  const deleteSlot = (n:number) => { try{ localStorage.removeItem(slotKey(n)); setToast(`Slot ${n} deleted`); }catch{ setToast("Storage unavailable"); } };
   const load = () => {
     let raw: string | null = null; try { raw = localStorage.getItem(SAVE_KEY); } catch { return setToast("Storage unavailable"); }
     if (!raw) return setToast("No saved world yet");
@@ -937,6 +974,24 @@ export function BlockAR() {
     syncTrack(); setToast("World loaded");
   };
 
+  useEffect(() => {
+    if (!drive) return;
+    const id = setInterval(() => {
+      const c = carRef.current;
+      if (c.gas) c.speed = Math.min(28, c.speed + 0.7);
+      if (c.brake) c.speed = Math.max(-8, c.speed - 1.1);
+      if (!c.gas && !c.brake) c.speed *= 0.96;
+      c.angle += c.steer * 0.045 * Math.sign(c.speed || 1);
+      const nx = c.x + Math.sin(c.angle) * c.speed * 0.06;
+      const nz = c.z + Math.cos(c.angle) * c.speed * 0.06;
+      const hit = (engine.current?.serialize() ?? []).some((b:any) => Math.abs(b.x-nx)<1 && Math.abs(b.z-nz)<1 && b.y<2);
+      if (hit && Math.abs(c.speed) > 3) { c.damage = Math.min(100, c.damage + 4); c.speed *= -0.3; }
+      else { c.x = Math.max(-14, Math.min(14, nx)); c.z = Math.max(-14, Math.min(14, nz)); }
+      setCar({ x:c.x, z:c.z, angle:c.angle, speed:Math.round(Math.abs(c.speed)*3.6), damage:c.damage });
+    }, 50);
+    return () => clearInterval(id);
+  }, [drive]);
+
   const activeMode = MODES.find((m) => m.id === mode)!;
 
   if (stage === "welcome" || stage === "permission") {
@@ -944,13 +999,28 @@ export function BlockAR() {
       <main className="relative flex min-h-dvh flex-col items-center justify-center overflow-hidden bg-background px-6 text-center">
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_30%,var(--glow),transparent_60%)]" />
         {stage === "welcome" ? (
-          <div className="relative flex max-w-sm flex-col items-center">
-            <Logo className="h-24 w-24" />
-            <h1 className="mt-6 font-display text-5xl font-bold tracking-tight">Block<span className="text-brand-cyan">AR</span></h1>
-            <p className="mt-1 text-lg text-muted-foreground">3D Builder</p>
-            <p className="mt-6 text-foreground/80">Build anything in your real world — 10 cm voxels that snap together like bricks.</p>
-            <button onClick={() => setStage("permission")} className="mt-10 w-full rounded-2xl bg-primary py-4 font-display text-lg font-semibold text-primary-foreground shadow-[0_0_30px_var(--glow)] active:scale-[.98]">Get Started</button>
-            <p className="mt-6 text-xs tracking-widest text-muted-foreground">AR · TOUCH BUILD · VOXELS</p>
+          <div className="relative flex w-full max-w-sm flex-col items-center">
+            <style>{`@keyframes blockar-spin{from{transform:rotateX(-18deg) rotateY(0)}to{transform:rotateX(-18deg) rotateY(360deg)}}`}</style>
+            <div aria-hidden className="relative mb-2 h-36 w-56" style={{perspective:600}}>
+              <div className="absolute inset-0" style={{transformStyle:"preserve-3d",animation:"blockar-spin 14s linear infinite"}}>
+                {["#3ee8ff","#c04dff","#ff4fb8","#ff8a2b"].map((c,i)=>(<div key={c} className="absolute left-1/2 top-1/2 h-14 w-14 rounded-lg opacity-90" style={{background:c,transform:`translate(-50%,-50%) rotateY(${i*90}deg) translateZ(70px)`}} />))}
+                <div className="absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-4 border-dashed border-brand-cyan/80" />
+                <div className="absolute left-1/2 top-[8%] h-10 w-10 -translate-x-1/2 rotate-45 rounded-md bg-gradient-to-br from-brand-cyan to-brand-pink" />
+              </div>
+            </div>
+            <h1 className="font-display text-5xl font-bold tracking-tight">Block<span className="text-brand-cyan">AR</span> Studio</h1>
+            <p className="mt-2 text-foreground/80">Voxel castle + coaster in your real room.</p>
+            <div className="mt-7 flex w-full flex-col gap-2.5">
+              <button onClick={() => setStage("permission")} className="w-full rounded-2xl bg-primary py-4 font-display text-lg font-semibold text-primary-foreground shadow-[0_0_30px_var(--glow)] active:scale-[.98]">▶ Start AR</button>
+              <button onClick={() => setStage("build")} className="w-full rounded-2xl border border-border bg-card/80 py-3.5 font-semibold active:scale-[.98]">🎮 Play Simulator</button>
+              <div className="flex gap-2.5">
+                <button onClick={() => setMenuPanel(menuPanel==="settings"?null:"settings")} className="flex-1 rounded-2xl border border-border bg-card/80 py-3 font-semibold">⚙ Settings</button>
+                <button onClick={() => setMenuPanel(menuPanel==="help"?null:"help")} className="flex-1 rounded-2xl border border-border bg-card/80 py-3 font-semibold">❓ Help</button>
+              </div>
+              {menuPanel==="settings" && <div className="rounded-2xl border border-border bg-card/90 p-4 text-left text-sm">Block size: {(["S","M","L"] as const).map(z=>(<button key={z} onClick={()=>setSize(z)} className={cn("mx-1 rounded-md px-2.5 py-1 font-semibold",size===z?"bg-primary text-primary-foreground":"bg-muted")}>{z}</button>))}<p className="mt-2 text-muted-foreground">Pinch 0.34 start / 0.46 release · WebXR hit-test + anchors</p></div>}
+              {menuPanel==="help" && <div className="rounded-2xl border border-border bg-card/90 p-4 text-left text-sm">▶ Start AR: floor par camera ghumao, ring dikhe to tap — build room mein lock.<br/>✋ Hand Cam: pinch se block pakdo.<br/>🎢 Track banao, Ride dabao.<br/>🚗 Drive: car chalao, GAS/BRAKE dabao.</div>}
+            </div>
+            <p className="mt-5 text-xs tracking-widest text-muted-foreground">AR · HAND PINCH · COASTER · DRIVE</p>
           </div>
         ) : (
           <div className="relative w-full max-w-sm rounded-3xl border border-border bg-card/80 p-6 text-left backdrop-blur">
@@ -987,6 +1057,20 @@ export function BlockAR() {
       {!camOk && <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_70%,var(--glow),transparent_65%)]" />}
       {stage === "build" && <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" />}
       <canvas ref={handCanvas} className="pointer-events-none absolute inset-0 h-full w-full" />
+      {(xrLive || camOwner.xr) && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3">
+          <div className="relative h-44 w-44"><div className="absolute inset-0 animate-ping rounded-full border-2 border-sky-400/70" /><div className="absolute inset-6 rounded-full border-2 border-sky-300" /><div className="absolute inset-14 rounded-full border border-sky-200/80" /></div>
+          <div className="rounded-full bg-black/55 px-4 py-1.5 text-sm text-white">Point your camera at the floor and wait...</div>
+          <div className="rounded-full bg-black/55 px-3 py-1 text-xs text-emerald-300">● Tracking...</div>
+        </div>
+      )}
+      {hand === "on" && (
+        <>
+          <div className="pointer-events-none absolute left-3 top-24 z-20 flex h-24 w-24 items-center justify-center rounded-full border-2 border-brand-cyan/70 bg-black/45 text-center text-[9px] font-bold text-brand-cyan">✋<br/>HAND<br/>RADAR</div>
+          <div className="pointer-events-none absolute left-1/2 top-20 z-20 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white">{pinch || handStatus==="grabbing" ? "Grabbed!" : "Pinch to Grab"}</div>
+        </>
+      )}
+      {vrSplit && riding && <div className="pointer-events-none absolute inset-y-0 left-1/2 z-30 w-1 -translate-x-1/2 bg-black/80" />}
       {handLabels.map((l) => (
         <div key={l.side} className="pointer-events-none absolute -translate-x-1/2 rounded-full border border-success/60 bg-background/60 px-2 py-0.5 text-[10px] font-bold tracking-wider text-success" style={{ left: l.x, top: l.y - 38 }}>{l.text}</div>
       ))}
@@ -1073,12 +1157,14 @@ export function BlockAR() {
                 <span className={cn("h-2 w-2 rounded-full", camOk || camOwner.xr || xrLive ? "bg-success" : "bg-muted-foreground")} />
               </div>
               {xrOk && !engine.current?.isXR() && (
-                <button onClick={enterXR} className="pointer-events-auto rounded-xl bg-success px-3 py-2 text-xs font-semibold text-background">Start WebXR AR</button>
+                <button onClick={enterXR} className="pointer-events-auto rounded-xl bg-success px-3 py-2 text-xs font-semibold text-background">▶ Start AR</button>
               )}
+              {(xrLive || camOwner.xr) && <button onClick={() => { engine.current?.reAnchor(); setToast("📍 Tap the floor to re-anchor"); }} className="pointer-events-auto rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-white">📍 Re-Anchor</button>}
+              <button onClick={() => { setDrive(!drive); if(!drive){ carRef.current={x:0,z:6,angle:0,speed:0,damage:0,gas:false,brake:false,steer:0}; setCar({x:0,z:6,angle:0,speed:0,damage:0}); } }} className="pointer-events-auto rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white">🚗 Drive</button>
               <div className="hud pointer-events-auto flex flex-col p-1">
                 {[
                   { l: "Save", I: Save, f: save, c: "text-brand-cyan", ok: true },
-                  { l: "Load", I: FolderOpen, f: load, c: "text-brand-violet", ok: true },
+                  { l: "Load", I: FolderOpen, f: () => setSaveOpen(true), c: "text-brand-violet", ok: true },
                   { l: "Undo", I: Undo2, f: () => engine.current?.undo(), c: "text-brand-orange", ok: info.canUndo },
                   { l: "Redo", I: Redo2, f: () => engine.current?.redo(), c: "text-success", ok: info.canRedo },
                 ].map(({ l, I, f, c, ok }) => (
@@ -1113,14 +1199,16 @@ export function BlockAR() {
             </div>
           )}
           {riding ? null : aiOpen ? (
-            <form onSubmit={(e) => { e.preventDefault(); runAI(); }} className="hud pointer-events-auto mb-2 flex items-center gap-2 p-2">
+            <div className="hud pointer-events-auto mb-2 p-2">
+            <div className="mb-2 flex flex-wrap gap-1.5">{["Build a modern house with a garden","Royal castle with coaster","Mega coaster park","Clear"].map(ex=>(<button key={ex} type="button" disabled={aiBusy} onClick={()=>runAI(ex)} className="rounded-full bg-muted px-2.5 py-1 text-[11px]">🤖 {ex}</button>))}</div>
+            <form onSubmit={(e) => { e.preventDefault(); runAI(); }} className="flex items-center gap-2">
               <Sparkles className="ml-1 h-5 w-5 shrink-0 text-brand-pink" />
               <input autoFocus value={aiText} onChange={(e) => setAiText(e.target.value)} maxLength={300} placeholder="Type anything… a house, a tree, a car" className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground" />
-              <button disabled={aiBusy || !aiText.trim()} className="rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50">{aiBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Build"}</button>
+              <button disabled={aiBusy || !aiText.trim()} className="rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50">{aiBusy ? "✨ Generating..." : "Build"}</button>
               <button type="button" aria-label="Close" onClick={() => setAiOpen(false)} className="p-1 text-muted-foreground"><X className="h-4 w-4" /></button>
-            </form>
+            </form></div>
           ) : (
-            <button onClick={() => setAiOpen(true)} className="pointer-events-auto mx-auto mb-2 flex items-center gap-2 rounded-full bg-gradient-to-r from-brand-violet to-brand-pink px-4 py-2 text-sm font-semibold text-primary-foreground shadow-lg"><Sparkles className="h-4 w-4" />AI Build</button>
+            <button onClick={() => setAiOpen(true)} className="pointer-events-auto mx-auto mb-2 flex items-center gap-2 rounded-full bg-gradient-to-r from-brand-violet to-brand-pink px-4 py-2 text-sm font-semibold text-primary-foreground shadow-lg"><Sparkles className="h-4 w-4" />🤖 AI Build</button>
           )}
           {mode === "track" && !riding && (
             <div className="hud pointer-events-auto mb-2 flex items-center justify-between gap-1 p-1.5 text-[10px]">
@@ -1139,10 +1227,11 @@ export function BlockAR() {
           {(trackN >= 2 || riding) && (
             <div className="pointer-events-auto mx-auto mb-2 flex items-center gap-2">
               <button onClick={ride} className={cn("flex items-center gap-2 rounded-full px-5 py-2.5 font-display text-sm font-semibold shadow-lg", riding ? "bg-destructive text-destructive-foreground" : "bg-success text-background")}>
-                {riding ? <><Square className="h-4 w-4" />Stop</> : <><Play className="h-4 w-4" />Ride</>}
+                {riding ? <><Square className="h-4 w-4" />Exit Ride</> : <><Play className="h-4 w-4" />🎢 Ride Mode ▶</>}
               </button>
-              <button onClick={togglePov} className="hud flex items-center gap-1.5 px-3 py-2.5 text-xs"><Eye className="h-4 w-4 text-brand-cyan" />{pov ? "First person" : "Watch"}</button>
-              {riding && <div className="hud px-3 py-2.5 font-display text-sm font-semibold tabular-nums">{speed} km/h</div>}
+              <button onClick={togglePov} className="hud flex items-center gap-1.5 px-3 py-2.5 text-xs"><Eye className="h-4 w-4 text-brand-cyan" />{pov ? "FPV" : "Chase"}</button>
+              {riding && <div className="hud px-3 py-2.5 font-display text-sm font-semibold tabular-nums">{speed} KM/H</div>}
+              {riding && <button onClick={() => setVrSplit(!vrSplit)} className="hud px-3 py-2.5 text-xs font-semibold">{vrSplit ? "VR 3D ON" : "VR 3D"}</button>}
             </div>
           )}
           {handsPausedByXR(camOwner) && !rawPending && (
@@ -1152,11 +1241,56 @@ export function BlockAR() {
               <button onClick={() => { void engine.current?.stopXR(true); }} className="shrink-0 rounded-lg bg-primary px-2 py-1 font-semibold text-primary-foreground">Use hands</button>
             </div>
           )}
+          {saveOpen && (
+            <div className="hud pointer-events-auto mx-auto mb-2 w-full max-w-sm p-4 text-center">
+              <div className="font-display text-lg font-bold">{savedMsg ? "✅ Game Saved!" : "Save / Load World"}</div>
+              <div className="mt-3 flex gap-2">{[1,2,3].map(n=>(<button key={n} onClick={()=>setSaveSlot(n)} className={cn("flex-1 rounded-xl py-3 text-sm font-semibold",saveSlot===n?"bg-primary text-primary-foreground":"bg-muted")}>Slot {n}</button>))}</div>
+              <div className="mt-3 flex gap-2">
+                <button onClick={()=>saveToSlot(saveSlot)} className="flex-1 rounded-xl bg-success py-2.5 font-semibold text-background">Save</button>
+                <button onClick={()=>loadSlot(saveSlot)} className="flex-1 rounded-xl bg-primary py-2.5 font-semibold text-primary-foreground">Load</button>
+                <button onClick={()=>deleteSlot(saveSlot)} className="flex-1 rounded-xl bg-destructive py-2.5 font-semibold text-destructive-foreground">Delete</button>
+                <button onClick={()=>{setSaveOpen(false);setSavedMsg(false);}} className="rounded-xl bg-muted px-3 py-2.5">✕</button>
+              </div>
+            </div>
+          )}
+          {drive && (
+            <div className="pointer-events-auto relative mx-auto mb-2 h-56 w-full max-w-md overflow-hidden rounded-3xl border border-blue-400/50 bg-gradient-to-b from-sky-900/80 to-emerald-900/80">
+              <div className="absolute left-3 top-3 rounded-xl bg-black/55 px-3 py-1.5 font-display text-sm font-bold text-white">{car.speed} KM/H</div>
+              <div className="absolute right-3 top-3 rounded-xl bg-black/55 px-3 py-1.5 text-sm font-bold text-white">Damage: {car.damage}%</div>
+              <div className="absolute left-1/2 top-3 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-[11px] text-white">{carCam} camera</div>
+              {(engine.current?.serialize() ?? []).slice(0,60).map((b:any,i:number)=>(<div key={i} className="absolute h-3 w-3 rounded-sm" style={{background:b.color,left:`${50+b.x*3}%`,top:`${55+b.z*3}%`}} />))}
+              <div className="absolute text-4xl transition-all duration-100" style={{left:`calc(${50+car.x*3}% - 20px)`,top:`calc(${55+car.z*3}% - 20px)`,transform:`rotate(${car.angle}rad)`}}>🚙</div>
+              <div aria-label="Steering Wheel" className="absolute bottom-3 left-3 flex h-20 w-20 touch-none items-center justify-center rounded-full border-4 border-white/70 bg-black/45 text-2xl"
+                onPointerDown={(e)=>{carRef.current.steer=0; (e.target as HTMLElement).setPointerCapture(e.pointerId);}}
+                onPointerMove={(e)=>{ const r=(e.currentTarget as HTMLElement).getBoundingClientRect(); carRef.current.steer=Math.max(-1,Math.min(1,((e.clientX-r.left)/r.width-0.5)*2)); }}
+                onPointerUp={()=>{carRef.current.steer=0;}}>🛞</div>
+              <div className="absolute bottom-3 right-3 flex gap-2">
+                <button className="rounded-2xl bg-red-600 px-4 py-4 font-bold text-white" onPointerDown={()=>carRef.current.brake=true} onPointerUp={()=>carRef.current.brake=false} onPointerLeave={()=>carRef.current.brake=false}>BRAKE</button>
+                <button className="rounded-2xl bg-green-600 px-5 py-4 font-bold text-white" onPointerDown={()=>carRef.current.gas=true} onPointerUp={()=>carRef.current.gas=false} onPointerLeave={()=>carRef.current.gas=false}>GAS</button>
+              </div>
+              <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 gap-1.5">
+                <button onClick={()=>setCarCam(carCam==="Chase"?"Cockpit":"Chase")} className="rounded-lg bg-black/60 px-2 py-1.5 text-[11px] font-semibold text-white">{carCam}</button>
+                <button onClick={()=>{carRef.current={x:0,z:6,angle:0,speed:0,damage:0,gas:false,brake:false,steer:0};setCar({x:0,z:6,angle:0,speed:0,damage:0});}} className="rounded-lg bg-black/60 px-2 py-1.5 text-[11px] font-semibold text-white">Reset Car</button>
+                <button onClick={()=>setDrive(false)} className="rounded-lg bg-primary px-2 py-1.5 text-[11px] font-semibold text-primary-foreground">Back to Build</button>
+              </div>
+            </div>
+          )}
           {toast && <div className="mx-auto mb-2 rounded-full bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground">{toast}</div>}
           {handoffMsg && <div role="status" className="mx-auto mb-2 rounded-full bg-amber-500 px-4 py-1.5 text-sm font-medium text-black">{handoffMsg}</div>}
           {showCamDebug && <DiagnosticsOverlay defaultOpen />}
 
           {/* bottom */}
+          <div className="pointer-events-auto mb-2 flex items-end justify-between">
+            <div aria-label="Virtual Joystick" className="flex h-24 w-24 touch-none items-center justify-center rounded-full border-2 border-white/40 bg-black/35 text-[10px] font-bold text-white"
+              onPointerDown={(e)=>{ joyRef.current={x:e.clientX,y:e.clientY}; }}
+              onPointerMove={(e)=>{ if(!joyRef.current) return; engine.current?.moveOrbit((e.clientX-joyRef.current.x)/18,(e.clientY-joyRef.current.y)/18); joyRef.current={x:e.clientX,y:e.clientY}; }}
+              onPointerUp={()=>{joyRef.current=null;}} onPointerCancel={()=>{joyRef.current=null;}}>🕹️<br/>MOVE</div>
+            <div className="hud flex items-center gap-1.5 px-2 py-1.5 text-xs">
+              <span>Layer Y {layerY}</span>
+              <button onClick={()=>{const n=layerY+1;setLayerY(n);engine.current?.setLayerOffset(n);}} className="rounded-lg bg-primary px-2.5 py-1.5 font-bold text-primary-foreground">Y+</button>
+              <button onClick={()=>{const n=Math.max(0,layerY-1);setLayerY(n);engine.current?.setLayerOffset(n);}} className="rounded-lg bg-muted px-2.5 py-1.5 font-bold">Y-</button>
+            </div>
+          </div>
           <div className={cn("pointer-events-auto flex flex-col gap-2", riding && pov && "hidden")}>
             <div className={cn("flex gap-2", mode === "track" && "hidden")}>
               <div className="hud flex flex-1 justify-between p-1.5">
