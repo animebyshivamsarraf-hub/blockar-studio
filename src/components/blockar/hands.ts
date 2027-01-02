@@ -37,6 +37,9 @@ export async function startHands(
         baseOptions: { modelAssetPath: MODEL, delegate: "GPU" },
         runningMode: "VIDEO",
         numHands: 1,
+        minHandDetectionConfidence: 0.40,
+        minHandPresenceConfidence: 0.40,
+        minTrackingConfidence: 0.35,
       });
     } catch {
       // Fallback: CPU delegate if WebGL/GPU fails
@@ -44,6 +47,9 @@ export async function startHands(
         baseOptions: { modelAssetPath: MODEL, delegate: "CPU" },
         runningMode: "VIDEO",
         numHands: 1,
+        minHandDetectionConfidence: 0.40,
+        minHandPresenceConfidence: 0.40,
+        minTrackingConfidence: 0.35,
       });
     }
     return lm;
@@ -55,6 +61,7 @@ export async function startHands(
   let stopped = false;
   let raf = 0;
   let lastT = -1;
+  let lastTsMs = -1;
   let sx = -1;
   let sy = -1;
 
@@ -67,7 +74,8 @@ export async function startHands(
 
     let res;
     try {
-      res = lm.detectForVideo(video, performance.now());
+      lastTsMs = Math.max(lastTsMs + 1, Math.round(performance.now()));
+      res = lm.detectForVideo(video, lastTsMs);
     } catch {
       return;
     }

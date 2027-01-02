@@ -49,10 +49,10 @@ const makeLandmarker = async (
   HandLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: getModelUrl(), delegate },
     runningMode: "VIDEO",
-    numHands: 2,
-    minHandDetectionConfidence: 0.5,
-    minHandPresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
+    numHands: 1,
+    minHandDetectionConfidence: 0.40,
+    minHandPresenceConfidence: 0.40,
+    minTrackingConfidence: 0.35,
   });
 
 const init = async (g: number, preferred: "GPU" | "CPU") => {

@@ -111,23 +111,24 @@ export function resolveCursorOwner(
   return cands.includes("right") ? "right" : cands[0] ?? null;
 }
 
-const LOST_GRACE_MS = 500;
+const LOST_GRACE_MS = 300; // Bridge Task #3 brief-occlusion grace
 const REACQUIRE_FRAMES = 3;
 const CUBE_SIZE = 0.08;
 // Phone AR must keep the camera/render loop responsive. MediaPipe's
 // detectForVideo() is synchronous, so running it on every render frame can
 // stall Chrome on mid-range phones. Hand tracking remains responsive at a
-// bounded 15 FPS while the camera and 3D scene continue rendering normally.
-const MP_INTERVAL_MS = 1000 / 15;
-const MP_INTERVAL_CPU_MS = 1000 / 10;
+// Bridge Task #3: 320x240 inference frames keep mobile inference at 20-30 FPS;
+// overlapping frames are dropped by the one-in-flight gate, never queued.
+const MP_INTERVAL_MS = 1000 / 30;
+const MP_INTERVAL_CPU_MS = 1000 / 20;
 const HAND_RENDER_INTERVAL_MS = 1000 / 30;
-// FIX: Phone detection shared by field initializer and reset — phones start with CPU.
-// SSR-safe: typeof navigator check so server-side import doesn't crash.
 // Exported for unit testing.
 export function isMobileUserAgent(ua: string): boolean {
   return /Android|iPhone|iPad|Mobile/i.test(ua);
 }
-const DEFAULT_DELEGATE: "GPU" | "CPU" = (typeof navigator !== "undefined" && isMobileUserAgent(navigator.userAgent)) ? "CPU" : "GPU";
+// Bridge Task #3: GPU first on every device, automatic CPU fallback on
+// init/inference failure (worker + desktop paths both implement it).
+const DEFAULT_DELEGATE: "GPU" | "CPU" = "GPU";
 const HAND_COLORS: Record<Side, number> = { left: 0x7fb8ff, right: 0x4de8ff };
 
 interface HandState {
@@ -172,8 +173,7 @@ export class HandSystemRuntime {
   private lastHandRenderT = 0;
   private workerRestarting = false;
   private workerRestartCount = 0;
-  // FIX 3: Phones (Android/iPhone/Mobile) start with CPU — GPU delegate hangs on mobile.
-  // Desktop keeps GPU for performance. Uses DEFAULT_DELEGATE so reset() stays consistent.
+  // GPU first (DEFAULT_DELEGATE); worker falls back to CPU automatically on failure.
   private workerDelegate: "GPU" | "CPU" = DEFAULT_DELEGATE;
   private lastResultT = 0;
   private recoveryTimer: number | null = null;
@@ -183,6 +183,7 @@ export class HandSystemRuntime {
   private static readonly RECOVERY_COOLDOWN_MS = 8000;
   private lastSentTimestamp = 0;
   private mpFrame: Partial<Record<Side, ScreenLandmark[]>> = {};
+  private lastLandmarkT = 0;
   private mpGeneration = 0;
   /** Which producer feeds hand frames: DOM video, XR raw camera, or nothing (paused). */
   private frameSource: FrameSource = "video";
@@ -379,9 +380,9 @@ export class HandSystemRuntime {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera API not available (needs HTTPS)");
       // Rear camera only: do not silently switch to front/unspecified camera.
       try {
-        s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: "environment" }, width: { ideal: 960, max: 960 }, height: { ideal: 540, max: 540 } }, audio: false });
+        s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: "environment" }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 } }, audio: false });
       } catch {
-        s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 960, max: 960 }, height: { ideal: 540, max: 540 } }, audio: false });
+        s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 } }, audio: false });
       }
     } catch (e: unknown) {
       const name = e instanceof Error ? e.name : "";
@@ -434,10 +435,10 @@ export class HandSystemRuntime {
       const opts = (delegate: "GPU" | "CPU") => ({
         baseOptions: { modelAssetPath: getModelUrl(), delegate },
         runningMode: "LIVE_STREAM" as const,
-        numHands: 2,
-        minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
+        numHands: 1,
+        minHandDetectionConfidence: 0.40,
+        minHandPresenceConfidence: 0.40,
+        minTrackingConfidence: 0.35,
         resultCallback: (res: any) => {
           if (generation !== this.mpGeneration || !this.stream) return;
           this.consumeMediaPipeResult(res);
@@ -486,7 +487,7 @@ export class HandSystemRuntime {
           this.workerReady = true;
           this.workerRestarting = false;
           this.workerDelegate = data.delegate === "CPU" ? "CPU" : "GPU";
-          if (this.workerDelegate === "CPU") this.mpIntervalMs = MP_INTERVAL_CPU_MS;
+          this.mpIntervalMs = this.workerDelegate === "CPU" ? MP_INTERVAL_CPU_MS : MP_INTERVAL_MS;
           this.lastResultT = performance.now();
           this.session = `${this.sourceLabel()} · MediaPipe worker · ${this.workerDelegate}`;
           resolve();
@@ -904,6 +905,7 @@ export class HandSystemRuntime {
       }
     }
 
+    if (this.lastLandmarkT && now - this.lastLandmarkT > LOST_GRACE_MS) this.mpFrame = {};
     const W = window.innerWidth, H = window.innerHeight;
     const sc = Math.max(W / this.srcW, H / this.srcH);
     const imgW = this.srcW * sc;
@@ -923,7 +925,9 @@ export class HandSystemRuntime {
     if (id == null) return;
     this.lastMpDetectT = now;
     const vw = v.videoWidth || 640, vh = v.videoHeight || 480;
-    createImageBitmap(v, { resizeWidth: 480, resizeHeight: 270, resizeQuality: "low" }).then((bitmap) => {
+    // Aspect-preserved 320x240 inference frame (Bridge Task #3).
+    const sc = Math.min(320 / vw, 240 / vh);
+    createImageBitmap(v, { resizeWidth: Math.max(2, Math.round(vw * sc)), resizeHeight: Math.max(2, Math.round(vh * sc)), resizeQuality: "low" }).then((bitmap) => {
       // Token dead (timed out, reset, source switched) → discard permanently.
       const worker = this.handWorker;
       if (!worker || !this.workerReady || this.frameSource !== "video" || !this.gate.toWorker(id, performance.now())) {
@@ -966,8 +970,24 @@ export class HandSystemRuntime {
       }));
     });
 
-    if (Object.keys(next).length) this.mpFrame = next;
-    else this.mpFrame = {};
+    const nowMs = performance.now();
+    if (Object.keys(next).length) {
+      // Anti-flicker EMA (alpha 0.45) per landmark; fresh hand starts unsmoothed.
+      for (const side of ["left", "right"] as Side[]) {
+        const pts = next[side]; const prev = this.mpFrame[side];
+        if (pts && prev && prev.length === pts.length && nowMs - this.lastLandmarkT <= LOST_GRACE_MS) {
+          next[side] = pts.map((p, i) => ({
+            x: prev[i]!.x + (p.x - prev[i]!.x) * 0.45,
+            y: prev[i]!.y + (p.y - prev[i]!.y) * 0.45,
+            z: prev[i]!.z + (p.z - prev[i]!.z) * 0.45,
+          }));
+        }
+      }
+      this.mpFrame = next;
+      this.lastLandmarkT = nowMs;
+    } else if (nowMs - this.lastLandmarkT > LOST_GRACE_MS) {
+      this.mpFrame = {}; // 300ms grace over: hand truly lost
+    } // else keep last landmarks through brief occlusion / motion blur
   }
 
   private isRearCamera(): boolean {

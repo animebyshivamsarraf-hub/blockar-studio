@@ -10,7 +10,7 @@ import { aiBuild } from "@/lib/ai-build.functions";
 import { cameraReducer, frameSourceFor, handsPausedByXR, initialCameraState, needsFreshStream, xrHandoffAction, type CameraEvent, type CameraState } from "./camera/CameraOwnership";
 import { RawFrameWatchdog } from "./camera/RawFrameWatchdog";
 import { FrameProgressTracker } from "./camera/frameStall";
-import { resolveXRHandoff, settleWithin, startStartupDeadline } from "./hand/startupGuards";
+import { settleWithin, startStartupDeadline } from "./hand/startupGuards";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 import { Sparkles, Loader2, X, Spline, Play, Square, ArrowUp, ArrowDown, Repeat, Eye, Wand2 } from "lucide-react";
@@ -132,6 +132,8 @@ export function BlockAR() {
   const [framingHint, setFramingHint] = useState(false);
   const framingHintRef = useRef(false);
   const [handLabels, setHandLabels] = useState<{ side: string; x: number; y: number; text: string }[]>([]);
+  const [handTele, setHandTele] = useState<{ ratio: number; fps: number; pinch: boolean; tracking: boolean }>({ ratio: 0, fps: 0, pinch: false, tracking: false });
+  const lastTeleAt = useRef(0);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -338,8 +340,8 @@ export function BlockAR() {
       gumAttempts.current++;
       debugCamLog("acquireRearStream: requesting getUserMedia", "attempt", gumAttempts.current);
       const tries: MediaTrackConstraints[] = [
-        { facingMode: { exact: "environment" }, width: { ideal: 960, max: 960 }, height: { ideal: 540, max: 540 } },
-        { facingMode: "environment", width: { ideal: 960, max: 960 }, height: { ideal: 540, max: 540 } },
+        { facingMode: { exact: "environment" }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 } },
+        { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 } },
       ];
       let last: unknown = null;
       let rearRejected = false;
@@ -626,30 +628,25 @@ export function BlockAR() {
   async function enterXR() {
     if (!engine.current || !overlayRef.current) return;
     xrStarting.current = true;
+    // Bridge Task #3: clean switch — stop Hand Cam runtime + DOM camera
+    // stream BEFORE WebXR claims the camera (no camera-lock conflict).
+    if (stopHands.current) { stopHands.current(); stopHands.current = null; }
+    setHand("off"); setHandSeen(false); setHandError(null);
+    framingHintRef.current = false; setFramingHint(false);
+    dispatchCamera({ type: "HANDS_OFF" });
+    streamRef.current?.getTracks().forEach((tr) => tr.stop());
+    streamRef.current = null; setCamOk(false);
     try {
       await engine.current.startXR(overlayRef.current);
       if (!autoExitingXR.current && engine.current?.isXR()) setToast("AR on — choose a surface, then pinch to build");
-    } catch {
-      // Some browsers only grant AR when no other camera stream is open: release it once and retry.
-      // The hand runtime stays alive; its frame source is switched by camera ownership.
-      try {
-        handRuntime.current?.setFrameSource("none");
-        streamRef.current?.getTracks().forEach((t) => t.stop()); streamRef.current = null; setCamOk(false);
-        await engine.current.startXR(overlayRef.current);
-        if (!autoExitingXR.current && engine.current?.isXR()) setToast("AR on — choose a surface, then pinch to build");
-      } catch (err) {
-        setToast((err as Error).message || "AR could not start");
-        // FIX: Clear xrStarting BEFORE restore, otherwise the guard
-        // `if (xrStarting.current) return` in restoreVideoPipeline skips xr-failed silently.
-        xrStarting.current = false;
-        if (handRuntime.current) void restoreVideoPipeline("xr-failed");
-        else void acquireRearStream().then((s) => {
-          // Hands were off: no runtime to restore, reopen camera directly
-          // or preview stays black (tracks already stopped above).
-          streamRef.current = s; setCamOk(true); attachTrackListeners(s);
-          if (videoRef.current) { videoRef.current.srcObject = s; void videoRef.current.play().catch(() => {}); }
-        }).catch(() => {});
-      }
+    } catch (err) {
+      setToast((err as Error).message || "AR could not start");
+      xrStarting.current = false;
+      // Restore rear-camera preview so the screen never stays black.
+      void acquireRearStream().then((s) => {
+        streamRef.current = s; setCamOk(true); attachTrackListeners(s);
+        if (videoRef.current) { videoRef.current.srcObject = s; void videoRef.current.play().catch(() => {}); }
+      }).catch(() => {});
     } finally {
       xrStarting.current = false;
     }
@@ -731,22 +728,22 @@ export function BlockAR() {
     // so leave AR first (anchored construction root keeps its pose) and then
     // open the rear DOM camera — never a stale/black stream opened during AR.
     setBackendType("MEDIAPIPE FALLBACK");
-    let xrRaw = false;
+    const xrRaw = false;
     let leftXR = false;
     if (e0?.isXR()) {
-      // Bounded XR handoff: the old code awaited stopXR() with no timeout, so a
-      // wedged XRSession.end() promise hung startup at STARTING forever (and
-      // the hand button is disabled while starting, so no retry was possible).
-      const handoff = await resolveXRHandoff(e0, {
-        onSwitching: () => setToast("This phone can't share the AR camera — switching to rear-camera hand mode (build stays anchored)"),
-      });
-      deviceTelemetry.log("hand_start_handoff", { kind: handoff.kind });
+      // Bridge Task #3: clean switch — fully stop the WebXR session BEFORE
+      // MediaPipe opens the rear camera (bounded wait, build stays anchored).
+      setToast("Switching to rear-camera hand mode (build stays anchored)");
+      await Promise.race([
+        e0.stopXR(true),
+        new Promise<void>((r) => setTimeout(r, 4000)),
+      ]);
       if (!stillCurrent()) { deadline.cancel(); return; }
-      if (handoff.kind === "stuck") {
+      if (e0.isXR()) {
         throw new Error("AR session band nahi ho raha — AR se bahar aakar Hand dobara dabao");
       }
-      xrRaw = handoff.kind === "raw";
-      leftXR = handoff.kind === "exited" && handoff.stoppedByUs;
+      leftXR = true;
+      deviceTelemetry.log("hand_start_handoff", { kind: "clean-exit" });
     }
       let activeStream = streamRef.current;
       const track = activeStream?.getVideoTracks()[0];
@@ -822,6 +819,15 @@ export function BlockAR() {
               setToast("Camera chal rahi hai, lekin haath saaf nahi dikh raha — haath pura frame me, thoda door, roshni me rakho");
             }
           }
+        }
+        if (performance.now() - lastTeleAt.current > 250) {
+          lastTeleAt.current = performance.now();
+          setHandTele({
+            ratio: Math.max(d.left.ratio, d.right.ratio),
+            fps: d.fps,
+            pinch: [d.left, d.right].some((h) => h.pinch === "PINCHED" || h.pinch === "PINCHING"),
+            tracking: d.left.status === "tracking" || d.right.status === "tracking",
+          });
         }
         const l = d.left.status === "tracking" || d.right.status === "tracking";
         anyHand = l;
@@ -1073,6 +1079,7 @@ export function BlockAR() {
         <>
           <div className="pointer-events-none absolute left-3 top-24 z-20 flex h-24 w-24 items-center justify-center rounded-full border-2 border-brand-cyan/70 bg-black/45 text-center text-[9px] font-bold text-brand-cyan">✋<br/>HAND<br/>RADAR</div>
           <div className="pointer-events-none absolute left-1/2 top-20 z-20 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white">{pinch || handStatus==="grabbing" ? "Grabbed!" : "Pinch to Grab"}</div>
+          <div className="pointer-events-none absolute left-1/2 top-28 z-20 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-[11px] font-semibold text-emerald-300">{handTele.tracking ? `HAND: ${handTele.pinch ? "PINCH" : "TRACKING"} (${handTele.ratio.toFixed(2)}) · ${handTele.fps} FPS` : `HAND: SEARCHING · ${handTele.fps} FPS`}</div>
         </>
       )}
       {vrSplit && riding && <div className="pointer-events-none absolute inset-y-0 left-1/2 z-30 w-1 -translate-x-1/2 bg-black/80" />}
@@ -1166,7 +1173,7 @@ export function BlockAR() {
               )}
               {(xrLive || camOwner.xr) && <button onClick={() => { engine.current?.reAnchor(); setToast("📍 Tap the floor to re-anchor"); }} className="pointer-events-auto rounded-xl bg-sky-500 px-3 py-2 text-xs font-semibold text-white">📍 Re-Anchor</button>}
               <button onClick={ride} className="pointer-events-auto rounded-xl bg-success px-3 py-2 text-xs font-semibold text-background">{riding ? "Exit Ride" : "🎢 Ride"}</button>
-              <div className="hud px-3 py-1.5 text-[11px]">Depth: {depth.on ? `ON${depth.meters!=null?` ${depth.meters.toFixed(2)}m`:""}` : "OFF"}</div>
+              <div className="hud px-3 py-1.5 text-[11px]">{depth.meters!=null ? `Depth: ${depth.meters.toFixed(2)}m` : depth.on ? "Depth: Scanning..." : "Depth: OFF"}</div>
               <button onClick={() => { setDrive(!drive); if(!drive){ carRef.current={x:0,z:6,angle:0,speed:0,damage:0,gas:false,brake:false,steer:0}; setCar({x:0,z:6,angle:0,speed:0,damage:0}); } }} className="pointer-events-auto rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white">🚗 Drive</button>
               <div className="hud pointer-events-auto flex flex-col p-1">
                 {[

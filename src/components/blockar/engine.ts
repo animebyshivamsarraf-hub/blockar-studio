@@ -450,13 +450,33 @@ export function createEngine(o: EngineOpts) {
   let xrAnchor: any = null; // XRAnchor (Bridge Task #1)
   let lastHitResult: any = null;
   let depthOn = false; let depthMeters: number | null = null; let depthNotified = "";
-  let lastDepthInfo: any = null; let lastOcclusionAt = 0;
-  // Bridge Task #2: real-world depth (meters) at normalized view coords, or null.
-  function sampleWorldDepth(u: number, v: number): number | null {
+  let lastDepthInfo: any = null; let lastOcclusionAt = 0; let depthEma: number | null = null;
+  // Bridge Task #3: portrait Android depth buffers are rotated vs the view, so
+  // normalized view coords MUST pass through normDepthBufferFromNormView first.
+  // Then a 3x3 median kills single-pixel noise; centre reading is EMA-smoothed.
+  function sampleWorldDepth(u: number, v: number, smooth = false): number | null {
     try {
-      if (!lastDepthInfo?.getDepthInMeters) return null;
-      const d = lastDepthInfo.getDepthInMeters(Math.min(1, Math.max(0, u)), Math.min(1, Math.max(0, v)));
-      return d != null && isFinite(d) && d > 0 ? d : null;
+      const di = lastDepthInfo;
+      if (!di?.getDepthInMeters) return null;
+      let tx = u, ty = v;
+      const m = di.normDepthBufferFromNormView?.matrix;
+      if (m && m.length >= 16) {
+        tx = m[0] * u + m[4] * v + m[12];
+        ty = m[1] * u + m[5] * v + m[13];
+      }
+      const clamp = (x: number) => Math.min(0.99, Math.max(0.01, x));
+      tx = clamp(tx); ty = clamp(ty);
+      const vals: number[] = [];
+      for (const dy of [-0.015, 0, 0.015]) for (const dx of [-0.015, 0, 0.015]) {
+        const d = di.getDepthInMeters(clamp(tx + dx), clamp(ty + dy));
+        if (d != null && isFinite(d) && d > 0.08 && d <= 5.5) vals.push(d);
+      }
+      if (!vals.length) return null;
+      vals.sort((a, b) => a - b);
+      const median = vals[Math.floor(vals.length / 2)]!;
+      if (!smooth) return median;
+      depthEma = depthEma == null ? median : depthEma + (median - depthEma) * 0.28;
+      return depthEma;
     } catch { return null; }
   }
   let layerOffset = 0;
@@ -902,7 +922,7 @@ export function createEngine(o: EngineOpts) {
       try { o.onXRStateChange?.({ active: false, rawCamera: false }); } catch { /* host errors never break XR teardown */ }
       try { hitSource?.cancel(); } catch { /* session already ended */ }
       try { xrAnchor?.delete?.(); } catch {}
-      xrAnchor = null; lastHitResult = null; depthOn = false; depthMeters = null; try { o.onDepthStatus?.(false, null); } catch {}
+      xrAnchor = null; lastHitResult = null; depthOn = false; depthMeters = null; depthEma = null; lastDepthInfo = null; try { o.onDepthStatus?.(false, null); } catch {}
       hitSource = null; xrSession = null; xrReferenceSpace = null;
       xrHandSeen = false; xrHandFrozen = false; xrLastLocal = null; handWasPinching = false;
       if (pinchMarker) pinchMarker.visible = false;
@@ -982,9 +1002,10 @@ export function createEngine(o: EngineOpts) {
         const view = pose2?.views?.[0];
         const di = view && (frame as any).getDepthInformation ? (frame as any).getDepthInformation(view) : null;
         lastDepthInfo = di ?? null;
-        depthMeters = sampleWorldDepth(0.5, 0.5);
-        depthOn = depthMeters != null;
-      } catch { depthOn = false; depthMeters = null; lastDepthInfo = null; }
+        depthOn = !!di; // sensor present => Scanning... until a valid reading lands
+        depthMeters = sampleWorldDepth(0.5, 0.5, true);
+        if (!di) depthEma = null;
+      } catch { depthOn = false; depthMeters = null; lastDepthInfo = null; depthEma = null; }
       // Depth occlusion (throttled): fade virtual meshes hidden behind a
       // real surface. realDepth + 0.06m margin < camera distance => occluded.
       if (depthOn && now - lastOcclusionAt > 150) {
